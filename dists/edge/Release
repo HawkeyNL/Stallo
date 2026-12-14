@@ -1,0 +1,20 @@
+Acquire-By-Hash: yes
+Architectures: amd64
+Codename: edge
+Components: main
+Date: Mon, 14 Dec 2026 21:16:44 +0000
+Label: Stallo
+Origin: Stallo
+Suite: edge
+MD5Sum:
+ ba84ab350051e5fd125a4160bcb2adda            19460 main/binary-amd64/Packages
+ 28880eb5025bde23cc7b60328dbfd83d             4614 main/binary-amd64/Packages.gz
+SHA1:
+ 037543069bad7c87d1fa887adace40f33ef76d6d            19460 main/binary-amd64/Packages
+ 20b5c408ae9f8d0c6230b101235e06a1e052998b             4614 main/binary-amd64/Packages.gz
+SHA256:
+ 2c5bc12b2c4f4770f088c8ca090c5789459a396fec2db3c76262fbd1ec685d1a            19460 main/binary-amd64/Packages
+ 25b12d8ef3ac1cbf74acedee32b0da7afa294323482f3b22dce2ea1134d9ec6a             4614 main/binary-amd64/Packages.gz
+SHA512:
+ 4a1092b285310bbf48fb972227ec70454ae2491e378e169807f15e021f581783f3fe526d9092131916864c4adba35d90572f940944c6a302e5da1a85ef1311ea            19460 main/binary-amd64/Packages
+ c5fdac4dc287ef298af2946918f1655d1d3c9d0268d1b1ff6eb8a102b037836291255e2569a21b05538cc4b14e62707c4d0878f3cad09f53682a25d36693f831             4614 main/binary-amd64/Packages.gz
