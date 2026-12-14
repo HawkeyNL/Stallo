@@ -106,6 +106,58 @@ pub fn linux_install() -> [(&'static str, &'static str); 3] {
         ("/etc/udev/rules.d/70-stallo-ui.rules", UDEV_RULE),
     ]
 }
+
+/// The Windows helper (UI Automation, Windows PowerShell 5.1).
+pub const WINDOWS_HELPER: &str = include_str!("../guest/stallo-ui.ps1");
+/// Run once at install as SYSTEM: makes the helper's folder and lets
+/// interactive users open the UI port (virtio-win gives it to SYSTEM and
+/// Administrators only).
+const WINDOWS_GRANT: &str = include_str!("../guest/stallo-ui-grant.ps1");
+pub const POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+/// Under Program Files, where users cannot create or change files (they
+/// can in ProgramData).
+const WINDOWS_HELPER_PATH: &str = r"C:\Program Files\Stallo\stallo-ui.ps1";
+/// Starts the helper hidden in every desktop session, with the user's own
+/// (limited) rights, and again 5 s after it exits (its hang watchdog).
+const WINDOWS_LAUNCHER: &str = "@echo off\r
+rem Stallo UI helper: lets Stallo read this desktop's windows and controls.\r
+start \"\" /min \"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"while ($true) { & 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'C:\\Program Files\\Stallo\\stallo-ui.ps1'; Start-Sleep -Seconds 5 }\"\r
+";
+
+/// The files a Windows install writes, as SYSTEM, after the
+/// [`windows_grant`] step made the folder.
+pub fn windows_install() -> [(&'static str, &'static str); 2] {
+    [
+        (WINDOWS_HELPER_PATH, WINDOWS_HELPER),
+        (
+            r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\stallo-ui.cmd",
+            WINDOWS_LAUNCHER,
+        ),
+    ]
+}
+
+/// The arguments for [`POWERSHELL`] that run the fixed grant script.
+pub fn windows_grant() -> Vec<String> {
+    use base64::Engine;
+    let utf16: Vec<u8> = WINDOWS_GRANT
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-OutputFormat",
+        "Text",
+        "-EncodedCommand",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain([base64::engine::general_purpose::STANDARD.encode(utf16)])
+    .collect()
+}
+
 const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 const TREE_TIMEOUT: Duration = Duration::from_secs(5);
 /// probe, focus and invoke.
@@ -1571,6 +1623,73 @@ e8 window \"Terminal\" (gnome-terminal)
         assert!(files[1].1.contains("\nConditionUser=!@system\n"));
         let (path, content) = A11Y_DEFAULT;
         assert!(path.starts_with(SCHEMAS_DIR) && content.contains("toolkit-accessibility=true"));
+    }
+
+    #[test]
+    fn windows_install_files() {
+        use base64::Engine;
+        // The helper speaks this build's protocol, with the same ops,
+        // watchdog and port as the Linux one.
+        assert!(WINDOWS_HELPER.contains(&format!("\n$VERSION = {VERSION}\n")));
+        assert!(WINDOWS_HELPER.contains(&format!("\n$HANG_SECONDS = {HANG_SECONDS}\n")));
+        assert!(WINDOWS_HELPER.contains(r#""platform":"uia""#));
+        assert!(WINDOWS_HELPER.contains("@('hello', 'tree', 'probe', 'focus', 'invoke')"));
+        assert!(WINDOWS_HELPER.contains(r"$PORT = '\\.\Global\org.stallo.ui.0'"));
+        // It starts nothing and evaluates nothing.
+        for word in [
+            "Start-Process",
+            "Invoke-Expression",
+            "Invoke-Command",
+            "Invoke-Item",
+            "iex ",
+            "cmd",
+            "powershell",
+            "ScriptBlock",
+            "CreateProcess",
+            "ShellExecute",
+        ] {
+            assert!(!WINDOWS_HELPER.contains(word), "{word}");
+        }
+        // Windows PowerShell reads a file without a BOM as ANSI.
+        assert!(WINDOWS_HELPER.is_ascii() && WINDOWS_GRANT.is_ascii());
+
+        let files = windows_install();
+        for (path, content) in files {
+            assert!(path.starts_with(r"C:\") && !path.contains(".."), "{path}");
+            assert!(!path.contains(r"\Users\") && !content.is_empty(), "{path}");
+        }
+        assert_eq!(files[0], (WINDOWS_HELPER_PATH, WINDOWS_HELPER));
+        assert!(WINDOWS_HELPER_PATH.starts_with(r"C:\Program Files\"));
+        let (launcher, cmd) = files[1];
+        assert!(
+            launcher.starts_with(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\")
+        );
+        assert!(cmd.ends_with("\r\n") && cmd.matches('\n').count() == cmd.matches("\r\n").count());
+        assert!(cmd.contains(&format!("-File '{WINDOWS_HELPER_PATH}'")));
+        assert!(cmd.contains(&format!("start \"\" /min \"{POWERSHELL}\"")));
+        assert!(cmd.contains("-WindowStyle Hidden") && !cmd.contains('%'));
+
+        // The grant step: one fixed script, encoded, that makes the
+        // helper's folder and lets interactive users open the port.
+        let args = windows_grant();
+        let (script, flags) = args.split_last().unwrap();
+        assert_eq!(flags.last().unwrap(), "-EncodedCommand");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(script)
+            .unwrap();
+        let utf16: Vec<u16> = bytes
+            .chunks(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        assert_eq!(String::from_utf16(&utf16).unwrap(), WINDOWS_GRANT);
+        let line: usize = POWERSHELL.len() + args.iter().map(|a| a.len() + 1).sum::<usize>();
+        assert!(line < 32_000, "command line of {line} characters");
+        let folder = WINDOWS_HELPER_PATH.rsplit_once('\\').unwrap().0;
+        assert!(WINDOWS_GRANT.contains(&format!("'{folder}'")));
+        assert!(
+            WINDOWS_GRANT
+                .contains("Grant('org.stallo.ui.0', 'D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)')")
+        );
     }
 
     #[test]

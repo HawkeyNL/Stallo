@@ -1567,15 +1567,14 @@ impl Manager {
             .await
     }
 
-    /// Installs the UI helper in a Linux guest through its guest agent:
-    /// root-owned, system-wide files (see `ui::linux_install`), no account
+    /// Installs the UI helper through the guest agent: system-wide files
+    /// (see `ui::linux_install` and `ui::windows_install`), no account
     /// needed. It starts at the next desktop login.
     pub async fn ui_install(&self, name: &str) -> Result<String> {
         let vm = self.ui_vm(name)?;
-        ensure!(
-            vm.config.machine == images::Os::Linux,
-            "{name} runs Windows; only Linux guests have an installable UI helper so far"
-        );
+        if vm.config.machine == images::Os::Windows {
+            return self.ui_install_windows(name, &vm).await;
+        }
         let run = async |argv: &[&str]| {
             let argv: Vec<String> = argv.iter().map(|a| (*a).to_owned()).collect();
             self.exec(name, &argv, true, Duration::from_secs(60), None)
@@ -1638,6 +1637,35 @@ impl Manager {
             out += "; toolkit accessibility could not be made the default (glib-compile-schemas failed), so some apps may show no controls";
         }
         Ok(out)
+    }
+
+    /// The Windows install, as SYSTEM through the guest agent: the fixed
+    /// grant script (helper folder, port access for interactive users),
+    /// then the helper and its Startup launcher.
+    async fn ui_install_windows(&self, name: &str, vm: &Running) -> Result<String> {
+        let grant = ui::windows_grant();
+        let out = vm
+            .with_agent(QGA_BUSY_WAIT, Duration::from_secs(5), async |q| {
+                q.exec(ui::POWERSHELL, &grant, None, Duration::from_secs(60), 4096)
+                    .await
+            })
+            .await
+            .context(
+                "the guest agent must answer; install virtio-win's guest tools in Windows first",
+            )?;
+        guest_ok(out, "the UI port permission step")?;
+        vm.with_agent(QGA_BUSY_WAIT, Duration::from_secs(5), async |q| {
+            for (path, content) in ui::windows_install() {
+                q.write_file(path, content.as_bytes())
+                    .await
+                    .with_context(|| format!("cannot write {path}"))?;
+            }
+            Ok(())
+        })
+        .await?;
+        Ok(format!(
+            "installed the UI helper in {name}; restart Windows to start it (the port permission takes effect at the next boot)"
+        ))
     }
 
     /// Makes the guest user need no password for sudo, polkit and login,

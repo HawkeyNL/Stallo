@@ -94,8 +94,9 @@ enum Cmd {
         /// Longest output in characters (500-20000).
         #[arg(long)]
         max_chars: Option<u32>,
-        /// Install the helper in a Linux guest instead (needs its guest
-        /// agent, python3-gi and AT-SPI); it starts at the next login.
+        /// Install the helper instead, through the guest agent (Linux:
+        /// python3-gi and AT-SPI; Windows: virtio-win's guest tools); it
+        /// starts at the next login (Windows: after a restart).
         #[arg(long, conflicts_with_all = ["find", "all", "max_chars"])]
         install: bool,
     },
