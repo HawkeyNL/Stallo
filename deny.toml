@@ -4,6 +4,12 @@ targets = ["x86_64-unknown-linux-gnu"]
 
 [advisories]
 yanked = "deny"
+ignore = [
+  # chrono is unmaintained (no known vulnerability). It only comes in through
+  # rmcp and schemars; rmcp 3.14 still depends on it, so there is no upgrade
+  # path yet. Stallo does not use chrono itself. Revisit when rmcp drops it.
+  { id = "RUSTSEC-2026-0543", reason = "unmaintained, transitive via rmcp/schemars only" },
+]
 
 [licenses]
 allow = ["MIT", "Apache-2.0", "Unicode-3.0", "BSD-3-Clause", "ISC", "Zlib"]
