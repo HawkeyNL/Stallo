@@ -13,9 +13,19 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 # One plain line for Stallo to show.
 trap { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+# Stallo writes the helper to fixed paths: 64-bit Windows on C:.
+if ($env:ProgramFiles -ne 'C:\Program Files') {
+    throw "Stallo expects 64-bit Windows on C: (Program Files is $env:ProgramFiles)"
+}
 # Add-Type compiles in TEMP: SYSTEM's own, not the shared Windows\Temp.
 $env:TEMP = $env:TMP = "$env:SystemRoot\System32\config\systemprofile\AppData\Local\Temp"
-New-Item -ItemType Directory -Force -Path $env:TEMP, 'C:\Program Files\Stallo' | Out-Null
+New-Item -ItemType Directory -Force -Path $env:TEMP, "$env:ProgramFiles\Stallo" | Out-Null
+# The guest agent cannot stop a command, so the script keeps its own limit
+# (Stallo gives it 60 s): the work runs in a job that is stopped after 45 s.
+$job = Start-Job -ArgumentList $env:TEMP -ScriptBlock {
+param($temp)
+$ErrorActionPreference = 'Stop'
+$env:TEMP = $env:TMP = $temp
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -90,4 +100,10 @@ public static class StalloGrant {
 # SYSTEM and Administrators as the driver has it; interactive users may
 # read and write. The driver still allows one open handle at a time.
 [StalloGrant]::Grant('org.stallo.ui.0', 'D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)')
+}
+if (-not (Wait-Job $job -Timeout 45)) {
+    Stop-Job $job
+    throw 'the port permission step did not finish within 45 s'
+}
+Receive-Job $job
 'ok'

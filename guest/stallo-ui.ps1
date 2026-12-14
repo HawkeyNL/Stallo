@@ -33,17 +33,22 @@ $APP_MAX = 40
 # (partial) before that.
 $MAX_BYTES = 900000
 $WRITE_MS = 5000
+# Within the host's 2 s limit for invoke.
+$ACT_MS = 1500
 # A request that takes longer hangs (an app that never answers UI
 # Automation): the process ends and the Startup launcher starts a new one.
 $HANG_SECONDS = 30
 
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
-Add-Type -TypeDefinition @'
+$UIA = 'UIAutomationClient', 'UIAutomationTypes', 'WindowsBase'
+Add-Type -AssemblyName $UIA
+Add-Type -ReferencedAssemblies $UIA -TypeDefinition @'
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Automation;
 using Microsoft.Win32.SafeHandles;
 
 namespace StalloUi {
@@ -66,6 +71,54 @@ public static class Native {
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool GetUserObjectInformation(IntPtr obj, int index, StringBuilder info,
         int length, out int needed);
+    [DllImport("kernel32.dll")]
+    static extern uint WTSGetActiveConsoleSessionId();
+    [DllImport("kernel32.dll")]
+    static extern bool ProcessIdToSessionId(uint pid, out uint session);
+
+    // Whether this helper runs in the session at the VM's screen: one in a
+    // disconnected session (user switching) must leave the port to it.
+    public static bool OnConsole() {
+        uint session;
+        return ProcessIdToSessionId((uint)System.Diagnostics.Process.GetCurrentProcess().Id, out session)
+            && session == WTSGetActiveConsoleSessionId();
+    }
+
+    // Starts the control's action on another thread. False if it still
+    // runs after `ms`: the action opened a modal dialog (Save As, a
+    // message box) and the pattern call waits for it to close.
+    public static bool Act(AutomationElement el, int ms) {
+        object p;
+        Action a = null;
+        if (el.TryGetCurrentPattern(InvokePattern.Pattern, out p)) {
+            InvokePattern invoke = (InvokePattern)p;
+            a = () => invoke.Invoke();
+        } else if (el.TryGetCurrentPattern(TogglePattern.Pattern, out p)) {
+            TogglePattern toggle = (TogglePattern)p;
+            a = () => toggle.Toggle();
+        } else if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out p)) {
+            SelectionItemPattern item = (SelectionItemPattern)p;
+            a = () => item.Select();
+        } else if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out p)) {
+            ExpandCollapsePattern ec = (ExpandCollapsePattern)p;
+            a = () => {
+                if (ec.Current.ExpandCollapseState == ExpandCollapseState.Collapsed) {
+                    ec.Expand();
+                } else {
+                    ec.Collapse();
+                }
+            };
+        }
+        if (a == null) {
+            throw new InvalidOperationException("the control has no action");
+        }
+        Task t = Task.Run(a);
+        try {
+            return t.Wait(ms);
+        } catch (AggregateException e) {
+            throw e.InnerException;
+        }
+    }
 
     // The port for overlapped reads and writes (unbuffered), or null.
     public static FileStream Open(string path) {
@@ -150,7 +203,7 @@ $SELECT = [System.Windows.Automation.SelectionItemPattern]
 $EXPAND = [System.Windows.Automation.ExpandCollapsePattern]
 $VALUE = [System.Windows.Automation.ValuePattern]
 $TEXT = [System.Windows.Automation.TextPattern]
-$INVOKE = [System.Windows.Automation.InvokePattern]
+$WINDOW = [System.Windows.Automation.WindowPattern]
 $CONTROLS = [System.Windows.Automation.Automation]::ControlViewCondition
 $CHILDREN = [System.Windows.Automation.TreeScope]::Children
 
@@ -164,7 +217,8 @@ foreach ($p in @(
         $A::IsSelectionItemPatternAvailableProperty, $A::IsExpandCollapsePatternAvailableProperty,
         $A::IsValuePatternAvailableProperty, $A::IsTextPatternAvailableProperty,
         $TOGGLE::ToggleStateProperty, $SELECT::IsSelectedProperty,
-        $EXPAND::ExpandCollapseStateProperty, $VALUE::IsReadOnlyProperty)) {
+        $EXPAND::ExpandCollapseStateProperty, $VALUE::IsReadOnlyProperty,
+        $A::IsWindowPatternAvailableProperty, $WINDOW::IsModalProperty)) {
     $CACHE.Add($p)
 }
 
@@ -178,7 +232,7 @@ $ROLES = @{
     DataGrid = 'table'; Slider = 'slider'; Spinner = 'spin'; ScrollBar = 'scrollbar'
     Text = 'text'; Image = 'image'; Window = 'dialog'; ToolBar = 'toolbar'
     StatusBar = 'statusbar'; Document = 'document'; Group = 'group'; Pane = 'group'
-    Header = 'group'
+    Header = 'group'; HeaderItem = 'heading'
 }
 
 # key -> @(element, its top-level window), from the last walk only.
@@ -219,6 +273,10 @@ function RoleWord($el) {
     $role = $ROLES[$type]
     if (-not $role) { return 'other' }
     if ($role -eq 'textbox' -and (Cached $el $A::IsPasswordProperty)) { return 'password' }
+    if ($role -eq 'textbox' -and (Cached $el $A::IsValuePatternAvailableProperty) -and
+        (Cached $el $VALUE::IsReadOnlyProperty)) {
+        return 'text'
+    }
     if ($role -eq 'button' -and (Cached $el $A::IsTogglePatternAvailableProperty)) { return 'toggle' }
     $role
 }
@@ -249,6 +307,9 @@ function NodeJson($el, $win, $depth, $secret, $role) {
     $hasValue = Cached $el $A::IsValuePatternAvailableProperty
     $editable = $hasValue -and -not (Cached $el $VALUE::IsReadOnlyProperty)
     if ($editable) { $states.Add('editable') }
+    if ((Cached $el $A::IsWindowPatternAvailableProperty) -and (Cached $el $WINDOW::IsModalProperty)) {
+        $states.Add('modal')
+    }
 
     $json = '{"key":' + (Q $key) + ',"win":' + $win + ',"depth":' + $depth +
         ',"role":"' + $role + '","name":' + (Q (Cut (Cached $el $A::NameProperty) ($NAME_MAX + 1))) +
@@ -260,7 +321,7 @@ function NodeJson($el, $win, $depth, $secret, $role) {
         try {
             if ((Cached $el $A::IsTextPatternAvailableProperty) -and
                 ($editable -or $role -eq 'textbox' -or $role -eq 'document')) {
-                $value = $el.GetCurrentPattern($TEXT::Pattern).DocumentRange.GetText($VALUE_MAX + 1)
+                $value = Cut ($el.GetCurrentPattern($TEXT::Pattern).DocumentRange.GetText($VALUE_MAX + 1)) ($VALUE_MAX + 1)
             } elseif ($hasValue) {
                 $value = Cut ($el.GetCurrentPropertyValue($VALUE::ValueProperty)) ($VALUE_MAX + 1)
             }
@@ -346,7 +407,7 @@ function Walk {
                     $room = [Math]::Min($MAX_NODES - $nodes.Count, 2 * $MAX_NODES - $stack.Count)
                     if ($kids.Count -gt $room) { $partial = $true }
                     # Nothing below a password field shows its text.
-                    $secret = $secret -or $role -eq 'password'
+                    $secret = $secret -or $role -eq 'password' -or [bool](Cached $el $A::IsPasswordProperty)
                     for ($i = [Math]::Min($kids.Count, $room) - 1; $i -ge 0; $i--) {
                         $stack.Push(@($kids[$i], ($depth + 1), $secret))
                     }
@@ -419,15 +480,9 @@ function Focus($key) {
 function Act($key) {
     NotSecure
     $el, $top = Lookup $key
-    $p = $null
-    if ($el.TryGetCurrentPattern($INVOKE::Pattern, [ref]$p)) { $p.Invoke(); return }
-    if ($el.TryGetCurrentPattern($TOGGLE::Pattern, [ref]$p)) { $p.Toggle(); return }
-    if ($el.TryGetCurrentPattern($SELECT::Pattern, [ref]$p)) { $p.Select(); return }
-    if ($el.TryGetCurrentPattern($EXPAND::Pattern, [ref]$p)) {
-        if ($p.Current.ExpandCollapseState -eq 'Collapsed') { $p.Expand() } else { $p.Collapse() }
-        return
-    }
-    throw 'the control has no action'
+    # Still running after the wait (a modal dialog it opened) counts as
+    # done: the host looks at the result.
+    [void][StalloUi.Native]::Act($el, $ACT_MS)
 }
 
 # A request object, or $null for junk.
@@ -455,7 +510,10 @@ function Answer($req) {
         }
         $head + 'true}'
     } catch {
-        $head + 'false,"error":' + (Q (Cut $_.Exception.Message $MAX_TEXT)) + '}'
+        # The .NET error itself, not PowerShell's "Exception calling ...".
+        $e = $_.Exception
+        while ($e.InnerException) { $e = $e.InnerException }
+        $head + 'false,"error":' + (Q (Cut $e.Message $MAX_TEXT)) + '}'
     }
 }
 
@@ -464,9 +522,12 @@ function Serve {
     $buf = New-Object byte[] 65536
     while ($true) {
         $port = $null
-        try { $port = [StalloUi.Native]::Open($PORT) } catch { }
+        if ([StalloUi.Native]::OnConsole()) {
+            try { $port = [StalloUi.Native]::Open($PORT) } catch { }
+        }
         if (-not $port) {
-            # No port yet (no driver, another session holds it).
+            # No port yet (no driver, another session holds it), or not
+            # the session at the screen.
             Start-Sleep -Seconds $backoff
             $backoff = [Math]::Min($backoff * 2, 10)
             continue
@@ -476,6 +537,9 @@ function Serve {
         $read = $null
         try {
             while ($true) {
+                # Switched away from (another user, a disconnect): leave
+                # the port to the session at the screen.
+                if (-not [StalloUi.Native]::OnConsole()) { throw 'not the console session' }
                 if ($null -eq $read) { $read = $port.ReadAsync($buf, 0, $buf.Length) }
                 if (-not $read.Wait(1000)) { continue }
                 $n = $read.Result

@@ -117,11 +117,14 @@ pub const POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powers
 /// Under Program Files, where users cannot create or change files (they
 /// can in ProgramData).
 const WINDOWS_HELPER_PATH: &str = r"C:\Program Files\Stallo\stallo-ui.ps1";
-/// Starts the helper hidden in every desktop session, with the user's own
-/// (limited) rights, and again 5 s after it exits (its hang watchdog).
+/// Starts the helper in every desktop session, with the user's own
+/// (limited) rights, in a console without a window (`conhost --headless`:
+/// Windows Terminal would show `-WindowStyle Hidden` consoles). Restarts it
+/// after it exits (its hang watchdog): 5 s after a run of 10 min or more,
+/// else twice the last wait, at most 5 min.
 const WINDOWS_LAUNCHER: &str = "@echo off\r
 rem Stallo UI helper: lets Stallo read this desktop's windows and controls.\r
-start \"\" /min \"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"while ($true) { & 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'C:\\Program Files\\Stallo\\stallo-ui.ps1'; Start-Sleep -Seconds 5 }\"\r
+start \"\" \"C:\\Windows\\System32\\conhost.exe\" --headless \"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"$wait = 5; while ($true) { $start = Get-Date; & 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'C:\\Program Files\\Stallo\\stallo-ui.ps1'; if (((Get-Date) - $start).TotalMinutes -ge 10) { $wait = 5 } else { $wait = [Math]::Min($wait * 2, 300) }; Start-Sleep -Seconds $wait }\"\r
 ";
 
 /// The files a Windows install writes, as SYSTEM, after the
@@ -1636,19 +1639,28 @@ e8 window \"Terminal\" (gnome-terminal)
         assert!(WINDOWS_HELPER.contains("@('hello', 'tree', 'probe', 'focus', 'invoke')"));
         assert!(WINDOWS_HELPER.contains(r"$PORT = '\\.\Global\org.stallo.ui.0'"));
         // It starts nothing and evaluates nothing.
+        let helper = WINDOWS_HELPER.to_lowercase();
         for word in [
-            "Start-Process",
-            "Invoke-Expression",
-            "Invoke-Command",
-            "Invoke-Item",
+            "start-process",
+            "start-job",
+            "invoke-expression",
+            "invoke-command",
+            "invoke-item",
             "iex ",
-            "cmd",
-            "powershell",
-            "ScriptBlock",
-            "CreateProcess",
-            "ShellExecute",
+            "cmd.exe",
+            "powershell.exe",
+            "scriptblock",
+            "expandstring",
+            "process]::start",
+            "createprocess",
+            "shellexecute",
+            // The call operator.
+            "& '",
+            "& \"",
+            "& $",
+            "& {",
         ] {
-            assert!(!WINDOWS_HELPER.contains(word), "{word}");
+            assert!(!helper.contains(word), "{word}");
         }
         // Windows PowerShell reads a file without a BOM as ANSI.
         assert!(WINDOWS_HELPER.is_ascii() && WINDOWS_GRANT.is_ascii());
@@ -1666,7 +1678,10 @@ e8 window \"Terminal\" (gnome-terminal)
         );
         assert!(cmd.ends_with("\r\n") && cmd.matches('\n').count() == cmd.matches("\r\n").count());
         assert!(cmd.contains(&format!("-File '{WINDOWS_HELPER_PATH}'")));
-        assert!(cmd.contains(&format!("start \"\" /min \"{POWERSHELL}\"")));
+        assert!(cmd.contains(&format!(
+            "start \"\" \"C:\\Windows\\System32\\conhost.exe\" --headless \"{POWERSHELL}\""
+        )));
+        assert!(cmd.contains("[Math]::Min($wait * 2, 300)"));
         assert!(cmd.contains("-WindowStyle Hidden") && !cmd.contains('%'));
 
         // The grant step: one fixed script, encoded, that makes the
@@ -1684,8 +1699,14 @@ e8 window \"Terminal\" (gnome-terminal)
         assert_eq!(String::from_utf16(&utf16).unwrap(), WINDOWS_GRANT);
         let line: usize = POWERSHELL.len() + args.iter().map(|a| a.len() + 1).sum::<usize>();
         assert!(line < 32_000, "command line of {line} characters");
-        let folder = WINDOWS_HELPER_PATH.rsplit_once('\\').unwrap().0;
-        assert!(WINDOWS_GRANT.contains(&format!("'{folder}'")));
+        // It makes the helper's folder, and only where Stallo writes.
+        assert_eq!(
+            WINDOWS_HELPER_PATH.rsplit_once('\\').unwrap().0,
+            r"C:\Program Files\Stallo"
+        );
+        assert!(WINDOWS_GRANT.contains(r#""$env:ProgramFiles\Stallo""#));
+        assert!(WINDOWS_GRANT.contains(r"if ($env:ProgramFiles -ne 'C:\Program Files')"));
+        assert!(WINDOWS_GRANT.contains("Wait-Job $job -Timeout 45"));
         assert!(
             WINDOWS_GRANT
                 .contains("Grant('org.stallo.ui.0', 'D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)')")

@@ -134,8 +134,13 @@ anyway); the helper runs no commands. Only humans can install it
 through the guest agent: it writes two files under Program Files and the
 all-users Startup folder, and runs one fixed script, built into Stallo,
 that lets interactive users open the UI port. Any interactive user of
-that Windows can then hold the port and answer for the helper; that
-reaches no further than the guest's own text.
+that Windows can then hold the port and answer for the helper, including
+`probe`: such a process can steer where the agent's clicks and keys land,
+also into another user's session on the VM's screen. Guest text and
+answers are untrusted, so this is accepted: it reaches no further than
+the input the agent could send to the guest anyway. Removing the helper
+leaves the port open to interactive users until the port's device is
+removed as the README describes.
 
 `via` is declared by the client. This is policy for well-behaved agents,
 not a boundary: any process that can reach the API socket (in dev mode,

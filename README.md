@@ -494,8 +494,19 @@ in the all-users Startup folder, and runs one fixed script that lets
 interactive users open the UI port (virtio-win's driver allows only
 SYSTEM and Administrators); that takes effect at the next boot. The
 helper then runs in each desktop session with the user's own limited
-rights; only one session at a time can hold the port. To remove it,
-delete those two files.
+rights, in a console without a window; only the session at the VM's
+screen holds the port (not a disconnected or remote one).
+
+To remove it, delete those two files. The port stays open to
+interactive users until you undo that too, in an administrator
+PowerShell, then restart Windows (Windows makes the port again with the
+driver's default):
+
+```powershell
+Get-PnpDevice | Where-Object {
+  (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_SecuritySDS -ErrorAction SilentlyContinue).Data -like '*;;;IU)*'
+} | ForEach-Object { pnputil /remove-device $_.InstanceId }
+```
 
 Limits: Setup, the out-of-box screens, UAC prompts and the lock screen
 are on another desktop and stay screenshot-driven (`ui_tree` says "no

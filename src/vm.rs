@@ -2008,6 +2008,12 @@ impl Manager {
         stdin: Option<&[u8]>,
     ) -> Result<ExecOutput> {
         let vm = self.running_vm(name)?;
+        // Commands go through systemd-run and setpriv; in Windows a
+        // `systemd-run.exe` on the agent's PATH would run as SYSTEM.
+        ensure!(
+            vm.config.machine == images::Os::Linux,
+            "{name} runs Windows; commands and files are not available for Windows yet"
+        );
         let user = if admin {
             None
         } else {
@@ -2413,9 +2419,14 @@ impl Running {
     /// Fails with what to do if no guest agent has the port open, after
     /// the agent did not answer.
     pub(crate) async fn no_agent(&self) -> Result<()> {
+        let install = if self.config.machine == images::Os::Windows {
+            "install virtio-win's guest tools in Windows"
+        } else {
+            "Debian/Ubuntu: sudo apt install qemu-guest-agent; Fedora: sudo dnf install qemu-guest-agent"
+        };
         ensure!(
             self.agent_port_open().await != Some(false),
-            "no guest agent in {}: it may still be booting, or qemu-guest-agent is not installed or not running (Debian/Ubuntu: sudo apt install qemu-guest-agent; Fedora: sudo dnf install qemu-guest-agent)",
+            "no guest agent in {}: it may still be booting, or the QEMU guest agent is not installed or not running ({install})",
             self.config.name
         );
         Ok(())
@@ -3990,6 +4001,157 @@ mod tests {
         crate::ui::tests::fake_helper(&vm.ui_sock, reply);
         m.running.lock().unwrap().insert("dev".into(), Arc::new(vm));
         (tmp, dir, m, log)
+    }
+
+    /// Requests seen (command and path), and the bytes written per file.
+    type AgentLog = (Vec<String>, Vec<(String, Vec<u8>)>);
+
+    /// A fake Windows guest agent: records each request (command and
+    /// path) and the bytes written per file; `grant_exit` is the grant
+    /// script's exit code.
+    fn fake_windows_agent(path: &Path, grant_exit: i64) -> Arc<Mutex<AgentLog>> {
+        use base64::Engine;
+        use base64::engine::general_purpose::STANDARD;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::UnixListener::bind(path).unwrap();
+        let log = Arc::new(Mutex::new((Vec::new(), Vec::new())));
+        let seen = log.clone();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = listener.accept().await {
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let (r, mut w) = s.into_split();
+                    let mut lines = BufReader::new(r).split(b'\n');
+                    while let Ok(Some(line)) = lines.next_segment().await {
+                        let req: Value =
+                            serde_json::from_slice(line.strip_prefix(&[0xFF]).unwrap_or(&line))
+                                .unwrap();
+                        let (op, args) = (req["execute"].as_str().unwrap(), &req["arguments"]);
+                        let reply = if op == "guest-sync-delimited" {
+                            let id = &args["id"];
+                            [&[0xFF][..], format!("{{\"return\": {id}}}\n").as_bytes()].concat()
+                        } else {
+                            let mut g = seen.lock().unwrap();
+                            let ret = match op {
+                                "guest-exec" => {
+                                    g.0.push(format!("exec {}", args["path"].as_str().unwrap()));
+                                    serde_json::json!({"pid": 7})
+                                }
+                                "guest-exec-status" => {
+                                    g.0.push("status".into());
+                                    serde_json::json!({"exited": true, "exitcode": grant_exit,
+                                        "err-data": STANDARD.encode("cannot set it\n")})
+                                }
+                                "guest-file-open" => {
+                                    let file = args["path"].as_str().unwrap().to_owned();
+                                    g.0.push(format!("open {file}"));
+                                    g.1.push((file, Vec::new()));
+                                    serde_json::json!(5)
+                                }
+                                "guest-file-write" => {
+                                    g.0.push("write".into());
+                                    let data =
+                                        STANDARD.decode(args["buf-b64"].as_str().unwrap()).unwrap();
+                                    let n = data.len();
+                                    g.1.last_mut().unwrap().1.extend(data);
+                                    serde_json::json!({"count": n, "eof": false})
+                                }
+                                _ => {
+                                    g.0.push(op.replace("guest-", ""));
+                                    serde_json::json!({})
+                                }
+                            };
+                            format!("{}\n", serde_json::json!({"return": ret})).into_bytes()
+                        };
+                        if w.write_all(&reply).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        log
+    }
+
+    /// A Windows guest: guest commands and files fail closed before the
+    /// agent hears anything; the UI install runs the fixed grant script
+    /// first, writes both files only after it worked.
+    #[tokio::test]
+    async fn windows_guest_install_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        for d in ["data", "run", "cg"] {
+            fs::create_dir(root.join(d)).unwrap();
+        }
+        let paths = Paths::new(root.join("data"), root.join("run"))
+            .unwrap()
+            .prepare()
+            .unwrap();
+        let m = Manager::new(
+            paths,
+            DaemonConfig::default(),
+            Cgroups::at(root.join("cg")),
+            Mode::Dev,
+        );
+        m.cleanup_leftovers().await.unwrap();
+        let mut dirs = Vec::new();
+        for grant_exit in [0, 1] {
+            let (dir, mut vm, _) = fake_vm("running", None).await;
+            vm.config.ui = true;
+            vm.config.machine = images::Os::Windows;
+            let vm_dir = m.paths.vm_dir("dev");
+            fs::create_dir_all(&vm_dir).unwrap();
+            vm.config.save(&vm_dir).unwrap();
+            let log = fake_windows_agent(&vm.qga_sock, grant_exit);
+            m.running.lock().unwrap().insert("dev".into(), Arc::new(vm));
+            dirs.push(dir);
+
+            let argv = vec!["whoami".to_owned()];
+            let refused = [
+                m.exec("dev", &argv, true, Duration::from_secs(5), None)
+                    .await
+                    .map(drop),
+                m.exec("dev", &argv, false, Duration::from_secs(5), None)
+                    .await
+                    .map(drop),
+                m.file_read("dev", "/x", 0, 10, true).await.map(drop),
+                m.file_write("dev", "/x", b"x", false, true).await,
+            ];
+            for r in refused {
+                let e = r.unwrap_err().to_string();
+                assert!(e.contains("not available for Windows"), "{e}");
+            }
+            assert!(
+                log.lock().unwrap().0.is_empty(),
+                "nothing reached the agent"
+            );
+
+            let result = m.ui_install("dev").await;
+            let (ops, files) = log.lock().unwrap().clone();
+            let grant = vec![format!("exec {}", ui::POWERSHELL), "status".to_owned()];
+            if grant_exit != 0 {
+                let e = format!("{:#}", result.unwrap_err());
+                assert!(
+                    e.contains("UI port permission step failed") && e.contains("cannot set it"),
+                    "{e}"
+                );
+                assert_eq!(ops, grant, "no file written after a failed grant");
+                continue;
+            }
+            assert!(result.unwrap().contains("restart Windows"));
+            let want = ui::windows_install();
+            let mut expected = grant;
+            for (path, _) in want {
+                expected.extend([format!("open {path}"), "write".into(), "file-close".into()]);
+            }
+            assert_eq!(ops, expected);
+            let written: Vec<(&str, &[u8])> = files
+                .iter()
+                .map(|(p, d)| (p.as_str(), d.as_slice()))
+                .collect();
+            let want: Vec<(&str, &[u8])> = want.iter().map(|(p, c)| (*p, c.as_bytes())).collect();
+            assert_eq!(written, want);
+        }
     }
 
     fn tree_reply(id: u64, tree: &str) -> Vec<String> {
