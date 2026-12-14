@@ -6,9 +6,10 @@ targets = ["x86_64-unknown-linux-gnu"]
 yanked = "deny"
 ignore = [
   # chrono is unmaintained (no known vulnerability). It only comes in through
-  # rmcp and schemars; rmcp 3.14 still depends on it, so there is no upgrade
-  # path yet. Stallo does not use chrono itself. Revisit when rmcp drops it.
-  { id = "RUSTSEC-2026-0543", reason = "unmaintained, transitive via rmcp/schemars only" },
+  # rmcp 3.9 (and schemars via rmcp); Stallo does not use chrono itself.
+  # rmcp >= 3.12 makes chrono an optional default feature, which Stallo does
+  # not enable: remove this ignore when the rmcp pin is bumped.
+  { id = "RUSTSEC-2026-0543", reason = "unmaintained, transitive via rmcp 3.9 only; gone with rmcp >= 3.12" },
 ]
 
 [licenses]
