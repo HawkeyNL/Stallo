@@ -467,8 +467,62 @@ snapshot keeps the running Windows and its TPM state together.
 Costs: the imported ISO copy (5 to 8 GB) until `stallo images rm`, a
 sparse 64 GiB disk that grows as Windows installs and updates, 4 GiB of
 RAM while it runs, and up to 4 GiB for each RAM snapshot. File copies
-(`stallo cp`), commands (`stallo exec`) and a guest agent are not
-available for Windows yet; the screen, keyboard and mouse are.
+(`stallo cp`) and commands (`stallo exec`) are not available for Windows
+yet; the screen, keyboard and mouse are, and the text UI below.
+
+### Text UI for agents in Windows
+
+Agents can read Windows' windows and controls as text (`ui_tree`,
+`ui_act`, `ui_wait`) through a small PowerShell helper that uses UI
+Automation. It needs virtio-win's serial driver and guest agent, which
+you install by hand (Stallo does not ship them):
+
+1. Download the virtio-win ISO from the virtio-win project and import
+   it: `stallo images import virtio-win.iso --os windows --id local-virtio-win`.
+2. With the VM stopped: `stallo set win --cdrom local-virtio-win`, then
+   start it. VMs made from an ISO have the UI channel on; for an older
+   one, `stallo set win --ui on` first (refused while RAM snapshots
+   exist).
+3. In Windows, run `virtio-win-guest-tools.exe` from the CD (drivers
+   including the serial driver, and the QEMU guest agent), then
+   `stallo set win --cdrom eject`.
+4. `stallo ui win --install`, then restart Windows and log in.
+
+The install runs as SYSTEM through the guest agent. It writes
+`C:\Program Files\Stallo\stallo-ui.ps1` and the launcher `stallo-ui.cmd`
+in the all-users Startup folder, and runs one fixed script that lets
+interactive users open the UI port (virtio-win's driver allows only
+SYSTEM and Administrators); that takes effect at the next boot. The
+helper then runs in each desktop session with the user's own limited
+rights, in a console without a window; only the session at the VM's
+screen holds the port (not a disconnected or remote one).
+
+To remove it, delete those two files. The port stays open to
+interactive users until you undo that too. In an administrator
+PowerShell, list virtio-win's serial ports that carry Stallo's setting,
+check the list, and only then remove them; restart Windows afterwards
+(Windows makes the ports again with the driver's default):
+
+```powershell
+$ports = Get-PnpDevice | Where-Object {
+  $_.InstanceId -like '{6FDE7547-1B65-48AE-B628-80BE62016026}\VIOSerialPort\*' -and
+  (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_SecuritySDS -ErrorAction SilentlyContinue).Data -eq 'D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)'
+}
+$ports | Format-Table InstanceId, FriendlyName
+if ((Read-Host 'Remove these devices? (yes/no)') -eq 'yes') {
+  $ports | ForEach-Object { pnputil /remove-device $_.InstanceId }
+}
+```
+
+Untested: if the list is empty, Windows may store the setting in another
+form; compare with
+`Get-PnpDeviceProperty -KeyName DEVPKEY_Device_SecuritySDS` on the ports.
+
+Limits: Setup, the out-of-box screens, UAC prompts and the lock screen
+are on another desktop and stay screenshot-driven (`ui_tree` says "no
+windows ... use screenshot"). Windows of elevated apps show few or no
+controls to the limited helper. A machine policy that blocks PowerShell
+scripts or `Add-Type` stops the helper.
 
 ## Agents (MCP)
 
