@@ -498,15 +498,25 @@ rights, in a console without a window; only the session at the VM's
 screen holds the port (not a disconnected or remote one).
 
 To remove it, delete those two files. The port stays open to
-interactive users until you undo that too, in an administrator
-PowerShell, then restart Windows (Windows makes the port again with the
-driver's default):
+interactive users until you undo that too. In an administrator
+PowerShell, list virtio-win's serial ports that carry Stallo's setting,
+check the list, and only then remove them; restart Windows afterwards
+(Windows makes the ports again with the driver's default):
 
 ```powershell
-Get-PnpDevice | Where-Object {
-  (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_SecuritySDS -ErrorAction SilentlyContinue).Data -like '*;;;IU)*'
-} | ForEach-Object { pnputil /remove-device $_.InstanceId }
+$ports = Get-PnpDevice | Where-Object {
+  $_.InstanceId -like '{6FDE7547-1B65-48AE-B628-80BE62016026}\VIOSerialPort\*' -and
+  (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_SecuritySDS -ErrorAction SilentlyContinue).Data -eq 'D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)'
+}
+$ports | Format-Table InstanceId, FriendlyName
+if ((Read-Host 'Remove these devices? (yes/no)') -eq 'yes') {
+  $ports | ForEach-Object { pnputil /remove-device $_.InstanceId }
+}
 ```
+
+Untested: if the list is empty, Windows may store the setting in another
+form; compare with
+`Get-PnpDeviceProperty -KeyName DEVPKEY_Device_SecuritySDS` on the ports.
 
 Limits: Setup, the out-of-box screens, UAC prompts and the lock screen
 are on another desktop and stay screenshot-driven (`ui_tree` says "no

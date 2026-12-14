@@ -21,7 +21,8 @@ if ($env:ProgramFiles -ne 'C:\Program Files') {
 $env:TEMP = $env:TMP = "$env:SystemRoot\System32\config\systemprofile\AppData\Local\Temp"
 New-Item -ItemType Directory -Force -Path $env:TEMP, "$env:ProgramFiles\Stallo" | Out-Null
 # The guest agent cannot stop a command, so the script keeps its own limit
-# (Stallo gives it 60 s): the work runs in a job that is stopped after 45 s.
+# (Stallo waits 60 s): the work runs in a job; after 45 s the script stops
+# waiting, asks the job to stop and fails.
 $job = Start-Job -ArgumentList $env:TEMP -ScriptBlock {
 param($temp)
 $ErrorActionPreference = 'Stop'

@@ -120,11 +120,11 @@ const WINDOWS_HELPER_PATH: &str = r"C:\Program Files\Stallo\stallo-ui.ps1";
 /// Starts the helper in every desktop session, with the user's own
 /// (limited) rights, in a console without a window (`conhost --headless`:
 /// Windows Terminal would show `-WindowStyle Hidden` consoles). Restarts it
-/// after it exits (its hang watchdog): 5 s after a run of 10 min or more,
+/// after it exits (its hang watchdog): 5 s after a run of a minute or more,
 /// else twice the last wait, at most 5 min.
 const WINDOWS_LAUNCHER: &str = "@echo off\r
 rem Stallo UI helper: lets Stallo read this desktop's windows and controls.\r
-start \"\" \"C:\\Windows\\System32\\conhost.exe\" --headless \"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"$wait = 5; while ($true) { $start = Get-Date; & 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'C:\\Program Files\\Stallo\\stallo-ui.ps1'; if (((Get-Date) - $start).TotalMinutes -ge 10) { $wait = 5 } else { $wait = [Math]::Min($wait * 2, 300) }; Start-Sleep -Seconds $wait }\"\r
+start \"\" \"C:\\Windows\\System32\\conhost.exe\" --headless \"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"$wait = 5; while ($true) { $start = Get-Date; & 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 'C:\\Program Files\\Stallo\\stallo-ui.ps1'; if (((Get-Date) - $start).TotalSeconds -ge 60) { $wait = 5 } else { $wait = [Math]::Min($wait * 2, 300) }; Start-Sleep -Seconds $wait }\"\r
 ";
 
 /// The files a Windows install writes, as SYSTEM, after the
@@ -1654,6 +1654,11 @@ e8 window \"Terminal\" (gnome-terminal)
             "process]::start",
             "createprocess",
             "shellexecute",
+            "process.start(",
+            "iex(",
+            "[powershell]::create",
+            "-comobject",
+            "wscript",
             // The call operator.
             "& '",
             "& \"",

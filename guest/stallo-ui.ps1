@@ -78,9 +78,11 @@ public static class Native {
 
     // Whether this helper runs in the session at the VM's screen: one in a
     // disconnected session (user switching) must leave the port to it.
+    static readonly uint self = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+
     public static bool OnConsole() {
         uint session;
-        return ProcessIdToSessionId((uint)System.Diagnostics.Process.GetCurrentProcess().Id, out session)
+        return ProcessIdToSessionId(self, out session)
             && session == WTSGetActiveConsoleSessionId();
     }
 
@@ -319,8 +321,7 @@ function NodeJson($el, $win, $depth, $secret, $role) {
     if (-not $password -and -not $secret) {
         $value = $null
         try {
-            if ((Cached $el $A::IsTextPatternAvailableProperty) -and
-                ($editable -or $role -eq 'textbox' -or $role -eq 'document')) {
+            if (Cached $el $A::IsTextPatternAvailableProperty) {
                 $value = Cut ($el.GetCurrentPattern($TEXT::Pattern).DocumentRange.GetText($VALUE_MAX + 1)) ($VALUE_MAX + 1)
             } elseif ($hasValue) {
                 $value = Cut ($el.GetCurrentPropertyValue($VALUE::ValueProperty)) ($VALUE_MAX + 1)
