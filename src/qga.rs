@@ -12,7 +12,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::Deserialize;
@@ -37,6 +37,10 @@ const MAX_SYNC_LINE: usize = 256;
 
 /// Longest reply to anything but `guest-exec-status`.
 const SMALL_LINE: usize = 64 << 10;
+
+/// Largest file [`Qga::write_file`] writes, and the bytes per request.
+const WRITE_MAX: usize = 1 << 20;
+const WRITE_CHUNK: usize = 48 << 10;
 
 /// Time allowed for one request/reply round trip.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -242,6 +246,42 @@ impl Qga {
         self.call::<IgnoredAny>("guest-ping", json!({}))
             .await
             .map(drop)
+    }
+
+    /// Writes `data` to the guest file `path`, replacing it, with the
+    /// agent's own rights (SYSTEM in Windows). The parent directory must
+    /// exist. Only Stallo's own installs use this.
+    pub async fn write_file(&mut self, path: &str, data: &[u8]) -> Result<()> {
+        ensure!(
+            data.len() <= WRITE_MAX,
+            "at most {WRITE_MAX} bytes per file"
+        );
+        let handle: i64 = self
+            .call("guest-file-open", json!({"path": path, "mode": "w"}))
+            .await?;
+        let written = self.write_chunks(handle, data).await;
+        // Closed after a failed write too, so the guest keeps no handle.
+        let closed = self
+            .call::<IgnoredAny>("guest-file-close", json!({"handle": handle}))
+            .await;
+        written.and(closed.map(drop))
+    }
+
+    async fn write_chunks(&mut self, handle: i64, data: &[u8]) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Written {
+            count: u64,
+        }
+        for chunk in data.chunks(WRITE_CHUNK) {
+            let args = json!({"handle": handle, "buf-b64": BASE64.encode(chunk)});
+            let n = self.call::<Written>("guest-file-write", args).await?.count;
+            ensure!(
+                n == chunk.len() as u64,
+                "the guest wrote {n} of {} bytes",
+                chunk.len()
+            );
+        }
+        Ok(())
     }
 
     /// Runs `path args...` in the guest, with `stdin` as its input, and
@@ -492,6 +532,135 @@ mod tests {
         assert_eq!(out.stdout, b"hello");
         assert_eq!(out.stderr, b"oops");
         assert!(out.truncated);
+    }
+
+    /// The fake agent's view of one write: requests seen, bytes written.
+    #[derive(Default)]
+    struct Guest {
+        ops: Vec<String>,
+        data: Vec<u8>,
+    }
+
+    /// A fake agent for writes; `fail` names the command that fails, and
+    /// `short` makes writes report one byte less.
+    async fn file_agent(
+        fail: Option<&'static str>,
+        short: bool,
+    ) -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        std::sync::Arc<std::sync::Mutex<Guest>>,
+    ) {
+        let guest = std::sync::Arc::new(std::sync::Mutex::new(Guest::default()));
+        let seen = guest.clone();
+        let (dir, path) = fake(b"", move |req| {
+            let op = req["execute"].as_str().unwrap().to_owned();
+            let mut g = seen.lock().unwrap();
+            g.ops.push(op.clone());
+            if fail == Some(op.as_str()) {
+                return Some(
+                    b"{\"error\": {\"class\": \"GenericError\", \"desc\": \"denied\"}}\n".to_vec(),
+                );
+            }
+            let reply = match op.as_str() {
+                "guest-file-open" => {
+                    assert_eq!(req["arguments"], json!({"path": "C:\\x.ps1", "mode": "w"}));
+                    json!({"return": 1000})
+                }
+                "guest-file-write" => {
+                    assert_eq!(req["arguments"]["handle"], 1000);
+                    let chunk = BASE64
+                        .decode(req["arguments"]["buf-b64"].as_str().unwrap())
+                        .unwrap();
+                    assert!(chunk.len() <= WRITE_CHUNK);
+                    g.data.extend(&chunk);
+                    json!({"return": {"count": chunk.len() - usize::from(short), "eof": false}})
+                }
+                "guest-file-close" => json!({"return": {}}),
+                other => panic!("unexpected {other}"),
+            };
+            Some(format!("{reply}\n").into_bytes())
+        })
+        .await;
+        (dir, path, guest)
+    }
+
+    #[tokio::test]
+    async fn write_file_in_chunks() {
+        let (_d, path, guest) = file_agent(None, false).await;
+        let data: Vec<u8> = (0..100 << 10).map(|i| (i % 251) as u8).collect();
+        let mut qga = Qga::connect(&path, WAIT).await.unwrap();
+        qga.write_file("C:\\x.ps1", &data).await.unwrap();
+        let g = guest.lock().unwrap();
+        assert_eq!(
+            g.ops,
+            [
+                "guest-file-open",
+                "guest-file-write",
+                "guest-file-write",
+                "guest-file-write",
+                "guest-file-close"
+            ]
+        );
+        assert_eq!(g.data, data);
+    }
+
+    #[tokio::test]
+    async fn write_file_errors_close_the_handle() {
+        // A refused open has no handle to close.
+        let (_d, path, guest) = file_agent(Some("guest-file-open"), false).await;
+        let mut qga = Qga::connect(&path, WAIT).await.unwrap();
+        let err = qga.write_file("C:\\x.ps1", b"x").await.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("GenericError: denied"),
+            "{err:#}"
+        );
+        assert_eq!(guest.lock().unwrap().ops, ["guest-file-open"]);
+
+        // A failed or short write still closes it, and fails.
+        for (fail, short, want) in [
+            (Some("guest-file-write"), false, "denied"),
+            (None, true, "wrote 0 of 1 bytes"),
+        ] {
+            let (_d, path, guest) = file_agent(fail, short).await;
+            let mut qga = Qga::connect(&path, WAIT).await.unwrap();
+            let err = qga.write_file("C:\\x.ps1", b"x").await.unwrap_err();
+            assert!(format!("{err:#}").contains(want), "{err:#}");
+            assert_eq!(
+                guest.lock().unwrap().ops,
+                ["guest-file-open", "guest-file-write", "guest-file-close"]
+            );
+        }
+
+        // A failed close fails the write.
+        let (_d, path, _) = file_agent(Some("guest-file-close"), false).await;
+        let mut qga = Qga::connect(&path, WAIT).await.unwrap();
+        assert!(qga.write_file("C:\\x.ps1", b"x").await.is_err());
+
+        // Too large: refused before anything reaches the guest.
+        let (_d, path, guest) = file_agent(None, false).await;
+        let mut qga = Qga::connect(&path, WAIT).await.unwrap();
+        let err = qga
+            .write_file("C:\\x.ps1", &vec![0; WRITE_MAX + 1])
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("at most"), "{err:#}");
+        assert!(guest.lock().unwrap().ops.is_empty());
+    }
+
+    #[tokio::test]
+    async fn write_file_rejects_an_oversized_reply() {
+        // A reply to open beyond the small-reply cap is not parsed.
+        let (_d, path) = fake(b"", |_| {
+            let mut out = b"{\"return\": 1".to_vec();
+            out.extend(vec![b' '; SMALL_LINE]);
+            out.extend(b"}\n");
+            Some(out)
+        })
+        .await;
+        let mut qga = Qga::connect(&path, WAIT).await.unwrap();
+        let err = qga.write_file("C:\\x.ps1", b"x").await.unwrap_err();
+        assert!(format!("{err:#}").contains("longer than"), "{err:#}");
     }
 
     #[test]

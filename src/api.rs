@@ -133,7 +133,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_chars: Option<u32>,
     },
-    /// Installs the UI helper in a Linux guest (humans only).
+    /// Installs the UI helper in the guest (humans only).
     UiInstall {
         name: String,
     },

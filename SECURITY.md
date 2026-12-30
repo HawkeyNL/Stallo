@@ -123,6 +123,25 @@ not files or commands. Agents create VMs only from images a human has already pu
 calls; calls already running (an `exec` can run up to an hour) finish
 first.
 
+The text UI (`ui_tree`, `ui_act`, `ui_wait`) reads a guest helper over
+its own virtio-serial port, on only for VMs a human turned it on for.
+Everything the helper sends is untrusted: the host caps every reply,
+maps roles and states to a fixed vocabulary, strips control characters
+and marks the text as data from the VM. Actions are a fixed list
+(focus, invoke, and mouse and keyboard input the agent could send
+anyway); the helper runs no commands. Only humans can install it
+(`stallo ui <vm> --install`). In Windows the install runs as SYSTEM
+through the guest agent: it writes two files under Program Files and the
+all-users Startup folder, and runs one fixed script, built into Stallo,
+that lets interactive users open the UI port. Any interactive user of
+that Windows can then hold the port and answer for the helper, including
+`probe`: such a process can steer where the agent's clicks and keys land,
+also into another user's session on the VM's screen. Guest text and
+answers are untrusted, so this is accepted: it reaches no further than
+the input the agent could send to the guest anyway. Removing the helper
+leaves the port open to interactive users until the port's device is
+removed as the README describes.
+
 `via` is declared by the client. This is policy for well-behaved agents,
 not a boundary: any process that can reach the API socket (in dev mode,
 every process of the developer's user) can send CLI requests or run
