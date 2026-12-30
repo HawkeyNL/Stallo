@@ -1,0 +1,30 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Acquire-By-Hash: yes
+Architectures: amd64
+Codename: edge
+Components: main
+Date: Wed, 30 Dec 2026 11:10:26 +0000
+Label: Stallo
+Origin: Stallo
+Suite: edge
+MD5Sum:
+ 136908331c0d8eb0f60b8fbdfab1b050            19460 main/binary-amd64/Packages
+ 9f5639536a07553e1538ccf7cb1f3624             4626 main/binary-amd64/Packages.gz
+SHA1:
+ 8a573144533b679c6db2b56f06548ef76f85da3c            19460 main/binary-amd64/Packages
+ 4be4c38b36052f7440a361f9aa4b8fb2dbbdb388             4626 main/binary-amd64/Packages.gz
+SHA256:
+ db489b8b9d01bdac30d3ff93346814f4ccb898417503c939a85ae37f5b45ae11            19460 main/binary-amd64/Packages
+ 6dc6c136dc0290aea383fe054bff0a580ccbdb6ded7260c6b0e4bf004f812769             4626 main/binary-amd64/Packages.gz
+SHA512:
+ fb977d41890f46b2c6055b54bb6073cf38419534d1c1f3ef2ead26e4bca4e88de8cd533e543ea3d1fe24c493468cfaa1f85dbc260e5b368e5cb00c2eff37b76f            19460 main/binary-amd64/Packages
+ c691f0f2659c9abeeb0aa7811c948146a721fc27872c78e64df9e771705ee896ae41f8906b4377da93d9e2a9f016583a7a2b8afc20f0c5f9bb6e0e4db8fb75d2             4626 main/binary-amd64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYKAB0WIQScdDQVf302oOm3ogAPOk/KyG9aIgUCazTmogAKCRAPOk/KyG9a
+IivCAP422ogaXl7MVvdFNYTlB2peXfDDHl4Et946wK6U8OMELQEAyNNCpbj2cmdk
+bCCMPcxnRTXPrXDnD3MdRegIK1CP+gk=
+=l5Ia
+-----END PGP SIGNATURE-----
